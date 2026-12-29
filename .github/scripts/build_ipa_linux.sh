@@ -69,18 +69,9 @@ PY
 
 SOURCES=(
     "Terminus.m"
-    "krw/krw.m"
-    "krw/krw_api.m"
-    "krw/hwx_layout.m"
-    "krw/target_profile.m"
-    "krw/transport.m"
-    "krw/libkrw_conformance.m"
-    "kaslr/kaslr_slide.c"
-    "kaslr/leak.c"
-    "third_party/libgrabkernel2/src/appledb.m"
-    "third_party/libgrabkernel2/src/grabkernel.m"
-    "third_party/libgrabkernel2/src/utils.m"
-    "third_party/partial/src/partial.m"
+    "laraf2/libkrw.m"
+    "laraf2/offsets_profile.m"
+    "laraf2/laraf2_support.m"
 )
 
 COMMON_FLAGS=(
@@ -91,10 +82,7 @@ COMMON_FLAGS=(
     -O2
     -I"${BASEDIR}/BaseBin/.include"
     -I"${SRC_DIR}"
-    -I"${SRC_DIR}/krw"
-    -I"${SRC_DIR}/kaslr"
-    -I"${SRC_DIR}/third_party/libgrabkernel2/include"
-    -I"${SRC_DIR}/third_party/partial/include"
+    -I"${SRC_DIR}/laraf2"
 )
 
 OBJECTS=()
@@ -124,6 +112,7 @@ clang -arch arm64 \
     -L"${BASEDIR}/BaseBin/.build" \
     -ljailbreak \
     -framework Foundation \
+    -framework CoreFoundation \
     -framework UIKit \
     -framework IOKit \
     -framework IOSurface \
@@ -176,6 +165,7 @@ PY
 
 echo "Assembling Terminus.framework resources and Info.plist"
 cp -f "${SRC_DIR}/resources/"*.hwx "${FRAMEWORK_DIR}/"
+cp -f "${SRC_DIR}/resources/"*.json "${FRAMEWORK_DIR}/"
 cp -f "${SRC_DIR}/Terminus.h" "${FRAMEWORK_DIR}/Headers/"
 cat > "${FRAMEWORK_DIR}/Modules/module.modulemap" <<'EOF'
 framework module Terminus {
