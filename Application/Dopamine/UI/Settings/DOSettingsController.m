@@ -20,9 +20,13 @@
 #import "DOSceneDelegate.h"
 #import "DOPSJetsamListItemsController.h"
 #import "DOButtonCell.h"
+#import "DOPreferenceManager.h"
+#import <libjailbreak/info.h>
 
 @interface DOSettingsController ()
-
+- (void)beginJailbreakRemoval;
+- (void)finishJailbreakRemovalWithoutJailbreak;
+- (void)showJailbreakRemovalError:(NSError *)error;
 @end
 
 @implementation DOSettingsController
@@ -326,11 +330,7 @@
                     [specifiers addObject:hideUnhideJailbreakSpecifier];
                 }
 
-                if (!envManager.isJailbroken && envManager.isInstalledThroughTrollStore) {
-                    // The "Remove Jailbreak" button cannot show when being jailbroken since pressing it would kinda be russian roulette
-                    // It might work, it might not and panic your device and leave it in a half uninstalled state
-                    // So this button is only for when you're not jailbroken and have Dopamine installed with TrollStore
-                    // The only supported uninstallation flow without TrollStore is to reboot and "rejailbreak" with "Remove Jailbreak" toggle enabled
+                if (envManager.isJailbroken || envManager.isInstalledThroughTrollStore) {
                     PSSpecifier *removeJailbreakSpecifier = [PSSpecifier preferenceSpecifierNamed:@"" target:self set:defSetter get:defGetter detail:nil cell:PSStaticTextCell edit:nil];
                     [removeJailbreakSpecifier setProperty:@"Button_Remove_Jailbreak" forKey:@"title"];
                     [removeJailbreakSpecifier setProperty:[DOButtonCell class] forKey:@"cellClass"];
@@ -354,7 +354,7 @@
         themeSpecifier.detailControllerClass = [DOPSListItemsController class];
         [themeSpecifier setProperty:@YES forKey:@"enabled"];
         [themeSpecifier setProperty:@"theme" forKey:@"key"];
-        [themeSpecifier setProperty:[[self themeIdentifiers] firstObject] forKey:@"default"];
+        [themeSpecifier setProperty:@"purple" forKey:@"default"];
         [themeSpecifier setProperty:@"themeIdentifiers" forKey:@"valuesDataSource"];
         [themeSpecifier setProperty:@"themeNames" forKey:@"titlesDataSource"];
         [specifiers addObject:themeSpecifier];
@@ -714,21 +714,83 @@
     [self reloadSpecifiers];
 }
 
-- (void)removeJailbreakPressed
+- (void)showJailbreakRemovalError:(NSError *)error
 {
-    UIAlertController *confirmationAlertController = [UIAlertController alertControllerWithTitle:DOLocalizedString(@"Alert_Remove_Jailbreak_Title") message:DOLocalizedString(@"Alert_Remove_Jailbreak_Pressed_Body") preferredStyle:UIAlertControllerStyleAlert];
-    UIAlertAction *uninstallAction = [UIAlertAction actionWithTitle:DOLocalizedString(@"Button_Continue") style:UIAlertActionStyleDestructive handler:^(UIAlertAction * _Nonnull action) {
-        [[DOEnvironmentManager sharedManager] deleteBootstrap];
-        if ([DOEnvironmentManager sharedManager].isJailbroken) {
-            [[DOEnvironmentManager sharedManager] reboot];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Remove Jailbreak Failed"
+                                                                   message:error.localizedDescription
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)beginJailbreakRemoval
+{
+    DOEnvironmentManager *envManager = [DOEnvironmentManager sharedManager];
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSError *error = [envManager prepareJailbreakRemoval];
+        if (!error) {
+            [[DOPreferenceManager sharedManager] setPreferenceValue:@YES forKey:@"pendingJailbreakRemoval"];
         }
-        else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (error) {
+                [self showJailbreakRemovalError:error];
+                return;
+            }
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Jailbreak Ready for Removal"
+                                                                           message:@"Jailbreak apps have been unregistered. The device will now reboot. Open Dopamine once after reboot to finish wiping all remaining jailbreak files."
+                                                                    preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:@"Reboot Now" style:UIAlertActionStyleDestructive handler:^(UIAlertAction * _Nonnull action) {
+                dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                    [envManager rebootDevice];
+                });
+            }]];
+            [self presentViewController:alert animated:YES completion:nil];
+        });
+    });
+}
+
+- (void)finishJailbreakRemovalWithoutJailbreak
+{
+    DOEnvironmentManager *envManager = [DOEnvironmentManager sharedManager];
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSError *error = [envManager deleteBootstrap];
+        if (!error) {
+            [[DOPreferenceManager sharedManager] setPreferenceValue:@NO forKey:@"pendingJailbreakRemoval"];
             if (gSystemInfo.jailbreakInfo.rootPath) {
                 free(gSystemInfo.jailbreakInfo.rootPath);
                 gSystemInfo.jailbreakInfo.rootPath = NULL;
-                [[DOEnvironmentManager sharedManager] locateJailbreakRoot];
+                [envManager locateJailbreakRoot];
             }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (error) {
+                [self showJailbreakRemovalError:error];
+                return;
+            }
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:DOLocalizedString(@"Removed_Jailbreak_Alert_Title")
+                                                                           message:@"All jailbreak files and jailbreak apps have been removed. Regular apps, files and personal data were not touched."
+                                                                    preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+            [self presentViewController:alert animated:YES completion:nil];
             [self reloadSpecifiers];
+        });
+    });
+}
+
+- (void)removeJailbreakPressed
+{
+    DOEnvironmentManager *envManager = [DOEnvironmentManager sharedManager];
+    NSString *message = DOLocalizedString(@"Alert_Remove_Jailbreak_Pressed_Body");
+    if (envManager.isJailbroken) {
+        message = [message stringByAppendingString:@"\n\nJailbreak apps will be unregistered first. Then the device will reboot into the normal unjailbroken state; open Dopamine once after reboot to finish wiping the bootstrap files."];
+    }
+    UIAlertController *confirmationAlertController = [UIAlertController alertControllerWithTitle:DOLocalizedString(@"Alert_Remove_Jailbreak_Title") message:message preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertAction *uninstallAction = [UIAlertAction actionWithTitle:DOLocalizedString(@"Button_Continue") style:UIAlertActionStyleDestructive handler:^(UIAlertAction * _Nonnull action) {
+        if (envManager.isJailbroken) {
+            [self beginJailbreakRemoval];
+        }
+        else {
+            [self finishJailbreakRemovalWithoutJailbreak];
         }
     }];
     UIAlertAction *cancelAction = [UIAlertAction actionWithTitle:DOLocalizedString(@"Button_Cancel") style:UIAlertActionStyleDefault handler:nil];

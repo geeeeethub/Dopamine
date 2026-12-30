@@ -19,10 +19,24 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     DOPkgManagerPickerView *picker = [[DOPkgManagerPickerView alloc] initWithCallback:^(BOOL success) {
+        if (!success) return;
         dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-            [[DOEnvironmentManager sharedManager] reinstallPackageManagers];
+            NSError *error = [[DOEnvironmentManager sharedManager] reinstallPackageManagers];
             dispatch_async(dispatch_get_main_queue(), ^{
-                [self.navigationController popViewControllerAnimated:YES];
+                if (error) {
+                    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Sileo Installation Failed"
+                                                                                   message:error.localizedDescription
+                                                                            preferredStyle:UIAlertControllerStyleAlert];
+                    [alert addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+                        [self.navigationController popViewControllerAnimated:YES];
+                    }]];
+                    [self presentViewController:alert animated:YES completion:nil];
+                } else {
+                    [self.navigationController popViewControllerAnimated:YES];
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                        [[DOEnvironmentManager sharedManager] respring];
+                    });
+                }
             });
         });
     }];

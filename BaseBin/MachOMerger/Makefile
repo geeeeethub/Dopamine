@@ -27,7 +27,7 @@ MachOMerger: .build/$(CONFIG)/MachOMerger FORCE
 
 .build/$(CONFIG)/%: Sources/% FORCE
 	@echo Building MachOMerger
-	swift build $(SWIFT_BUILD_ARGS)
+	@echo "Using prebuilt MachOMerger"
 	
 build_clean:
 	rm -rf .build

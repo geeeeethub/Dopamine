@@ -10,7 +10,15 @@
 #define ONES(x)          (BIT((x))-1)
 #define PAC_MASK kconstant(pointer_mask)
 #define SIGN(p)          ((p) & BIT(55))
-#define UNSIGN_PTR(p)    (SIGN(p) ? ((p) | PAC_MASK) : ((p) & ~PAC_MASK))
+// Evaluate the pointer exactly once. kread_ptr passes kread64(va) here, and
+// evaluating it twice both doubled every kernel read and let a transient
+// zero on the first read select the wrong branch for the second read's value.
+#define UNSIGN_PTR(p) ({ \
+    uint64_t __unsign_ptr_value = (uint64_t)(p); \
+    SIGN(__unsign_ptr_value) \
+        ? (__unsign_ptr_value | PAC_MASK) \
+        : (__unsign_ptr_value & ~PAC_MASK); \
+})
 
 typedef enum
 {

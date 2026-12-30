@@ -1,6 +1,12 @@
 #import <Foundation/Foundation.h>
 #import <libjailbreak/util.h>
 #import <libroot.h>
+#import <libproc.h>
+#import <sys/param.h>
+#import <xpc/xpc.h>
+#import <bsm/libbsm.h>
+extern int proc_pidpath_audittoken(audit_token_t *audittoken, void *buffer, uint32_t buffersize);
+extern void xpc_connection_get_audit_token(xpc_connection_t connection, audit_token_t *token);
 
 %hookf(NSURL *, _LSGetInboxURLForBundleIdentifier, NSString *bundleIdentifier)
 {
@@ -27,11 +33,59 @@
 	return r;
 }
 
+// lsd asks this for every entitlement it gates a request on. uicache from the
+// jailbreak root has to register apps through an entry point that needs
+// com.apple.private.coreservices.can-register-install-results (see uicache.x),
+// and its signature does not carry that entitlement. Grant exactly that one
+// entitlement to exactly that binary.
+static bool token_is_jailbreak_uicache(const audit_token_t *token)
+{
+	char path[4 * MAXPATHLEN];
+	if (!token || proc_pidpath_audittoken((audit_token_t *)token, path, sizeof(path)) <= 0) return false;
+	return strcmp(path, JBROOT_PATH_CSTRING("/usr/bin/uicache")) == 0;
+}
+
+%group UicacheEntitlement
+static bool wants_install_results(CFStringRef entitlement)
+{
+	return entitlement && CFStringCompare(entitlement, CFSTR("com.apple.private.coreservices.can-register-install-results"), 0) == kCFCompareEqualTo;
+}
+
+%hookf(xpc_object_t, _LSCopyEntitlementValueForAuditToken, const audit_token_t *token, CFStringRef entitlement)
+{
+	xpc_object_t value = %orig;
+	if (!value && wants_install_results(entitlement) && token_is_jailbreak_uicache(token)) {
+		return xpc_bool_create(true);
+	}
+	return value;
+}
+
+%hookf(xpc_object_t, _LSCopyEntitlementValueForXPCConnection, xpc_connection_t connection, CFStringRef entitlement)
+{
+	xpc_object_t value = %orig;
+	if (!value && connection && wants_install_results(entitlement)) {
+		audit_token_t token;
+		xpc_connection_get_audit_token(connection, &token);
+		if (token_is_jailbreak_uicache(&token)) return xpc_bool_create(true);
+	}
+	return value;
+}
+%end
+
 void lsdInit(void)
 {
 	MSImageRef coreServicesImage = MSGetImageByName("/System/Library/Frameworks/CoreServices.framework/CoreServices");
 	if (coreServicesImage) {
 		%init(_LSGetInboxURLForBundleIdentifier = MSFindSymbol(coreServicesImage, "__LSGetInboxURLForBundleIdentifier"),
 		  _LSServer_RebuildApplicationDatabases = MSFindSymbol(coreServicesImage, "__LSServer_RebuildApplicationDatabases"));
+
+		// A missing symbol must leave lsd unhooked here, never crash it
+		void *copyEntitlement = MSFindSymbol(coreServicesImage, "__LSCopyEntitlementValueForAuditToken");
+		void *copyEntitlementXPC = MSFindSymbol(coreServicesImage, "__LSCopyEntitlementValueForXPCConnection");
+		NSLog(@"[rootlesshooks] lsd entitlement symbols token=%p xpc=%p", copyEntitlement, copyEntitlementXPC);
+		if (copyEntitlement && copyEntitlementXPC) {
+			%init(UicacheEntitlement, _LSCopyEntitlementValueForAuditToken = copyEntitlement,
+				  _LSCopyEntitlementValueForXPCConnection = copyEntitlementXPC);
+		}
 	}
 }

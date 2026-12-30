@@ -98,15 +98,6 @@
     self.button = [DOActionMenuButton buttonWithAction:[UIAction actionWithTitle:DOLocalizedString(envUpdate ? @"Button_Update_Environment" : @"Button_Update") image:[UIImage systemImageNamed:@"arrow.down" withConfiguration:[DOGlobalAppearance smallIconImageConfiguration]] identifier:@"update" handler:^(__kindof UIAction * _Nonnull action) {
         if (envUpdate)
         {
-            self.button.enabled = NO;
-            self.button.alpha = 0.5;
-            NSError *error = [[DOEnvironmentManager sharedManager] updateEnvironment];
-            if (error)
-            {
-                UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Error Updating Basebin" message:error.localizedDescription preferredStyle:UIAlertControllerStyleAlert];
-                [alert addAction:[UIAlertAction actionWithTitle:DOLocalizedString(@"Button_Close") style:UIAlertActionStyleDefault handler:nil]];
-                [self presentViewController:alert animated:YES completion:nil];
-            }
             return;
         }
 
@@ -131,7 +122,8 @@
     }] chevron:NO];
     
     self.button.translatesAutoresizingMaskIntoConstraints = NO;
-    self.button.hidden = !envUpdate;
+    // Update Environment button removed.
+    self.button.hidden = YES;
     [self.view addSubview:self.button];
 
     [NSLayoutConstraint activateConstraints:@[

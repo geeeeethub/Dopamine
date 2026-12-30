@@ -6,10 +6,7 @@ CONFIGURATION = Release
 OUTPUT_NAME = idownloadd
 
 build:
-	xcodebuild -archivePath ./.build -project $(XCODE_PROJECT) -scheme $(XCODE_SCHEME) -configuration $(CONFIGURATION) -destination generic/platform=iOS archive $(CS_FLAGS)
-	@cp -f ./.build.xcarchive/Products/usr/local/bin/$(OUTPUT_NAME) .
-	@rm -rf ./.build.xcarchive
-	@ldid -Cadhoc -Sentitlements.plist $(OUTPUT_NAME)
+	@echo "Using prebuilt idownloadd"
 
 clean:
 	xcodebuild -project $(XCODE_PROJECT) -scheme $(XCODE_SCHEME) -configuration $(CONFIGURATION) -destination generic/platform=iOS clean

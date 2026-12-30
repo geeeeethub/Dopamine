@@ -10,6 +10,8 @@
 #include <libjailbreak/trustcache.h>
 #include <libjailbreak/kernel.h>
 #include <libjailbreak/util.h>
+#include <libjailbreak/csadhoc.h>
+#include <sys/param.h>
 #include <libjailbreak/primitives.h>
 #include <libjailbreak/codesign.h>
 #include <libjailbreak/txm.h>
@@ -117,6 +119,17 @@ int systemwide_trust_file(audit_token_t *processToken, int rfd, struct siginfo *
 		if (!strcmp(fsb.f_mntonname, "/") || !strcmp(fsb.f_mntonname, "/usr/lib")) {
 			close(fd);
 			return 0;
+		}
+	}
+
+	if (!siginfo && ksymbol(SPTMArgs) != 0) {
+		// Spawn-time trust of a file inside the jailbreak root: a main
+		// executable signed ad-hoc without CS_ADHOC cannot start on SPTM
+		// devices, so give it the flag before its signature is collected.
+		char filePath[MAXPATHLEN];
+		const char *jbRoot = jbinfo(rootPath);
+		if (jbRoot && jbRoot[0] && fcntl(fd, F_GETPATH, filePath) == 0 && string_has_prefix(filePath, jbRoot)) {
+			csadhoc_fix_executable(filePath);
 		}
 	}
 

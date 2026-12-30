@@ -70,13 +70,10 @@ bool host_is_arm64e(void)
 	return (hostCpuType == CPU_TYPE_ARM64) && ((hostCpuSubtype & ~0xff000000) == CPU_SUBTYPE_ARM64E);
 }
 
-#define LJB_KADDR_VALID(va) (((va) & 0xffff000000000000ULL) == 0xffff000000000000ULL)
-
 void proc_iterate(void (^itBlock)(uint64_t, bool*))
 {
 	uint64_t proc = ksymbol(allproc);
-	if (!proc || !LJB_KADDR_VALID(proc)) return;
-	while((proc = kread_ptr(proc + koffsetof(proc, list_next))) && LJB_KADDR_VALID(proc))
+	while((proc = kread_ptr(proc + koffsetof(proc, list_next))))
 	{
 		bool stop = false;
 		itBlock(proc, &stop);
@@ -1036,6 +1033,126 @@ void proc_copy_ucred(uint64_t procCopyFrom, uint64_t procCopyTo)
 	// TODO: do we need to preserve mac_label to retain entitlements?
 
 	proc_ucred_update(procCopyTo, ucredToCopy);
+}
+
+// Credential borrowing.
+//
+// From xnu-10002 on every ucred lives in an SMR hash keyed by its content, and
+// kauth_cred_free panics ("Unable to find item ... @smr.c") when a credential
+// is freed with content that differs from what it was inserted with. On iOS 27
+// the key covers cr_posix, cr_audit and, with CRF_MAC_ENFORCE, the three MAC
+// label slots. So no credential may be edited in place. To give a process
+// other rights, point its proc_ro at a different, untouched credential and
+// account for the references:
+//   borrow: the lent credential gains the two counts a proc holds on its
+//           credential (ucred_rw weak ref, ucred ref). The process keeps its
+//           counts on the credential it had, which is what lets it go back.
+//   return: the proc pointer goes back and the lent credential loses those
+//           two counts again.
+// Threads cache the proc credential with counts of their own and re-sync at
+// their next syscall, so they need nothing from us. If the process exits or
+// the kernel replaces the credential while it is borrowed, the kernel releases
+// the lent counts itself and the original credential merely keeps one extra
+// count for good, which is a small leak and never a free with changed content.
+
+#define UCRED_BORROW_SLOTS 32
+
+static struct ucred_borrow {
+	pid_t pid;
+	uint64_t proc;
+	uint64_t original;
+	uint64_t lent;
+	uint32_t depth;
+} gUcredBorrows[UCRED_BORROW_SLOTS];
+static pthread_mutex_t gUcredBorrowLock = PTHREAD_MUTEX_INITIALIZER;
+
+static struct ucred_borrow *ucred_borrow_find(pid_t pid, uint64_t proc)
+{
+	for (int i = 0; i < UCRED_BORROW_SLOTS; i++) {
+		struct ucred_borrow *b = &gUcredBorrows[i];
+		if (!b->proc) continue;
+		if (b->pid == pid && b->proc == proc && proc_ucred(proc) == b->lent) return b;
+		// Same pid with another proc, or a credential we did not lend:
+		// that borrow ended without us (exit, exec, setuid).
+		if (b->pid == pid) memset(b, 0, sizeof(*b));
+	}
+	return NULL;
+}
+
+bool proc_ucred_is_borrowed(pid_t pid, uint64_t proc)
+{
+	pthread_mutex_lock(&gUcredBorrowLock);
+	bool borrowed = ucred_borrow_find(pid, proc) != NULL;
+	pthread_mutex_unlock(&gUcredBorrowLock);
+	return borrowed;
+}
+
+int proc_ucred_borrow(pid_t pid, uint64_t proc, uint64_t lent, uint64_t *originalOut)
+{
+	if (!proc || !lent) return -1;
+	int r = -1;
+	pthread_mutex_lock(&gUcredBorrowLock);
+	struct ucred_borrow *b = ucred_borrow_find(pid, proc);
+	if (b) {
+		// Nested request from the same process: it already runs on a lent credential
+		b->depth++;
+		if (originalOut) *originalOut = b->original;
+		r = 0;
+	}
+	else {
+		uint64_t original = proc_ucred(proc);
+		for (int i = 0; i < UCRED_BORROW_SLOTS && original; i++) {
+			b = &gUcredBorrows[i];
+			// Reuse slots whose process is gone
+			if (b->proc && proc_find(b->pid) != b->proc) memset(b, 0, sizeof(*b));
+			if (b->proc) continue;
+			if (original != lent) {
+				kauth_cred_ref(lent);
+				kauth_cred_hold(lent);
+				proc_ucred_update(proc, lent);
+			}
+			b->pid = pid;
+			b->proc = proc;
+			b->original = original;
+			b->lent = lent;
+			b->depth = 1;
+			if (originalOut) *originalOut = original;
+			r = 0;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&gUcredBorrowLock);
+	return r;
+}
+
+int proc_ucred_return(pid_t pid, uint64_t proc)
+{
+	if (!proc) return -1;
+	int r = 1; // nothing borrowed
+	pthread_mutex_lock(&gUcredBorrowLock);
+	struct ucred_borrow *b = ucred_borrow_find(pid, proc);
+	if (b) {
+		if (--b->depth == 0) {
+			if (b->original != b->lent) {
+				proc_ucred_update(proc, b->original);
+				kauth_cred_drop(b->lent);
+				kauth_cred_unref(b->lent);
+			}
+			memset(b, 0, sizeof(*b));
+		}
+		r = 0;
+	}
+	pthread_mutex_unlock(&gUcredBorrowLock);
+	return r;
+}
+
+// True when credentials are content-hashed and must not be edited in place
+bool ucred_content_is_hashed(void)
+{
+	if (__builtin_available(iOS 17.0, *)) {
+		return gSystemInfo.kernelStruct.ucred_rw.exists;
+	}
+	return false;
 }
 
 int target_proc_with_ucred(const char *procPath, uid_t uid, gid_t gid, uid_t ruid, gid_t rgid, gid_t groups[NGROUPS_MAX])

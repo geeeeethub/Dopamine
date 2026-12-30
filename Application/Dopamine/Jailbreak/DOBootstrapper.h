@@ -31,6 +31,9 @@ typedef NS_ENUM(NSInteger, BootstrapErrorCode) {
 - (NSError *)updateVarJbSymlink;
 - (NSError *)ensurePrivatePrebootIsWritable;
 - (NSError *)installPackageManagers;
+- (NSError *)reinstallPackageManagers;
+- (NSError *)prepareJailbreakRemoval;
+- (NSError *)registerAndVerifySileoInstallation;
 - (NSError *)finalizeBootstrap;
 - (NSError *)deleteBootstrap;
 

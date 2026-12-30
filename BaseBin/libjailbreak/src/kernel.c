@@ -7,15 +7,109 @@
 #include <dispatch/dispatch.h>
 #include <stdatomic.h>
 
+static uint64_t proc_unpack_bucket_link(uint64_t raw)
+{
+	const uint64_t mask = UINT64_C(0x7fffffffff);
+	uint64_t value = raw & mask;
+	return (value & UINT64_C(0x4000000000)) ? value | ~mask : value;
+}
+
+static bool proc_kernel_pointer(uint64_t value)
+{
+	return (value & UINT64_C(0xffff000000000000)) ==
+		UINT64_C(0xffff000000000000);
+}
+
+static bool proc_fast_lookup_available(void)
+{
+	// These are the exact static addresses in the iPadOS 27.0.1 24A446
+	// kernelcache. Require the allproc anchor to match so other builds keep
+	// the generic list walk.
+	uint64_t slide = kconstant(slide);
+	return slide != 0 &&
+		ksymbol(allproc) == UINT64_C(0xfffffff00ac14140) + slide;
+}
+
+static uint32_t proc_pid_hash(uint32_t pid)
+{
+	pid ^= pid >> 16;
+	pid *= UINT32_C(0x7feb352d);
+	pid ^= pid >> 15;
+	pid *= UINT32_C(0x846ca68b);
+	pid ^= pid >> 16;
+	return pid;
+}
+
+static uint64_t proc_find_fast(pid_t pidToFind)
+{
+	uint64_t slide = kconstant(slide);
+	if (pidToFind == 0) {
+		// proc_find(0) returns the kernel process from the kernproc global.
+		uint64_t kernprocAddress = UINT64_C(0xfffffff007c4ac48) + slide;
+		for (int attempt = 0; attempt < 4; attempt++) {
+			uint64_t kernproc = 0;
+			if (kreadbuf(kernprocAddress, &kernproc, sizeof(kernproc)) == 0 &&
+				proc_kernel_pointer(kernproc)) return kernproc;
+		}
+		return 0;
+	}
+
+	uint64_t descriptor = 0;
+	uint64_t descriptorAddress = UINT64_C(0xfffffff00ac52f88) + slide;
+	for (int attempt = 0; attempt < 4; attempt++) {
+		if (kreadbuf(descriptorAddress, &descriptor, sizeof(descriptor)) != 0)
+			continue;
+		unsigned shift = (unsigned)((descriptor >> 48) & 0xff);
+		if ((descriptor >> 56) != 0xff || shift < 32 || shift >= 64) return 0;
+		uint64_t table = descriptor | UINT64_C(0x00ff000000000000);
+		if (!proc_kernel_pointer(table)) return 0;
+		uint64_t mask = ~UINT64_C(0) >> shift;
+		uint32_t index = proc_pid_hash((uint32_t)pidToFind) & (uint32_t)mask;
+		uint64_t bucket = table + ((uint64_t)index * sizeof(uint64_t));
+		uint64_t rawLink = 0;
+		if (kreadbuf(bucket, &rawLink, sizeof(rawLink)) != 0) continue;
+
+		bool transientFailure = false;
+		for (unsigned depth = 0; rawLink != 0 && depth < 64; depth++) {
+			uint64_t link = proc_unpack_bucket_link(rawLink);
+			if (!proc_kernel_pointer(link)) break;
+			uint64_t proc = link - 0xa0;
+			if (!proc_kernel_pointer(proc)) break;
+			pid_t foundPid = 0;
+			if (kreadbuf(proc + koffsetof(proc, pid), &foundPid,
+					sizeof(foundPid)) != 0) {
+				transientFailure = true;
+				break;
+			}
+			if (foundPid == pidToFind) return proc;
+			if (kreadbuf(link, &rawLink, sizeof(rawLink)) != 0) {
+				transientFailure = true;
+				break;
+			}
+		}
+		if (transientFailure) continue;
+		return 0;
+	}
+	return 0;
+}
+
 uint64_t proc_find(pid_t pidToFind)
 {
+	if (proc_fast_lookup_available()) {
+		uint64_t fastProc = proc_find_fast(pidToFind);
+		if (fastProc) return fastProc;
+		// A missing process is authoritative for the hash lookup; do not
+		// fall into a slow allproc walk that cannot distinguish an error
+		// from PID 0.
+		return 0;
+	}
+
 	__block uint64_t foundProc = 0;
 	// This sucks a bit due to us not being able to take locks
 	// If we don't find anything, just repeat 5 times
 	// Attempts to avoids conditions where we got thrown off by modifications
 	for (int i = 0; i < 5 && !foundProc; i++) {
 		proc_iterate(^(uint64_t proc, bool *stop) {
-			if (!proc) return;
 			pid_t pid = kread32(proc + koffsetof(proc, pid));
 			if (pid == pidToFind) {
 				foundProc = proc;
@@ -329,12 +423,23 @@ int cs_allow_invalid(uint64_t proc, bool emulateFully)
 						proc_csflags_clear(proc, CS_KILL | CS_HARD);
 						proc_csflags_set(proc, CS_DEBUGGED);
 
+						// The two raw structure writes below use field layouts
+						// taken from older kernels: a byte in struct task and
+						// two bits of the vm_map flags word. They are not yet
+						// checked against xnu-13432 (iOS 27). On 27.2 every
+						// app that went through this path died at launch with
+						// mmap failing (errno 12), so they stay off there
+						// until the layout is confirmed.
+						bool rawLayoutKnown = true;
+						if (__builtin_available(iOS 27.0, *)) rawLayoutKnown = false;
+						if (rawLayoutKnown) {
 						task_set_memory_ownership_transfer(task, true);
 						vm_map_flags flags = { 0 };
 						kreadbuf(vm_map + koffsetof(vm_map, flags), &flags, sizeof(flags));
 						flags.switch_protect = false;
 						flags.cs_debugged = true;
 						kwritebuf(vm_map + koffsetof(vm_map, flags), &flags, sizeof(flags));
+						}
 					}
 					// For pmap_cs (arm64e) devices, this is enough to get unsigned code to run
 					pmap_cs_allow_invalid(pmap);

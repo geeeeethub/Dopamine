@@ -61,6 +61,16 @@ int dopamine_get_root(audit_token_t *processToken)
 	if (!proc) return -1;
 	uint64_t ucred = proc_ucred(proc);
 
+	if (ucred_content_is_hashed()) {
+		// Never edit a hashed credential. Lend launchd's own credential
+		// instead: uid 0, gid 0 and no sandbox, so it covers what the app
+		// needs. Not the kernel's: on iOS 27 the sandbox panics
+		// ("shenanigans!" @evaluate.c) when an app runs on that one.
+		if (kread32(ucred + koffsetof(ucred, uid)) != 501) return 1;
+		uint64_t launchdUcred = proc_ucred(proc_self());
+		return proc_ucred_borrow(pid, proc, launchdUcred, NULL) == 0 ? 0 : -1;
+	}
+
 	if (kread32(ucred + koffsetof(ucred, uid)) == 501) {
 		kwrite32(ucred + koffsetof(ucred, uid), 0);
 		kwrite32(ucred + koffsetof(ucred, groups), 0);
@@ -87,6 +97,10 @@ int dopamine_drop_root(audit_token_t *processToken)
 	uint64_t proc = proc_find(pid);
 	if (!proc) return -1;
 	uint64_t ucred = proc_ucred(proc);
+
+	if (ucred_content_is_hashed()) {
+		return proc_ucred_return(pid, proc);
+	}
 
 	if (kread32(ucred + koffsetof(ucred, uid)) == 0) {
 		kwrite32(ucred + koffsetof(ucred, uid), 501);

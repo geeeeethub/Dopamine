@@ -68,10 +68,11 @@
 
 - (DOTheme*)enabledTheme
 {
+    DOTheme *defaultTheme = [self getThemeForKey:@"purple"] ?: self.themes.firstObject; // Desert Dusk
     id value = [[DOPreferenceManager sharedManager] preferenceValueForKey:@"theme"];
     if (!value)
-        return self.themes.firstObject;
-    return [self getThemeForKey:value] ?: self.themes.firstObject;
+        return defaultTheme;
+    return [self getThemeForKey:value] ?: defaultTheme;
 }
 
 

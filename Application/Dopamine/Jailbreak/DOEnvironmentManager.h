@@ -55,6 +55,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)rebuildIconCache;
 - (void)refreshJailbreakApps;
 - (void)reboot;
+- (void)rebootDevice;
 - (void)changeMobilePassword:(NSString *)newPassword;
 - (NSError*)updateEnvironment;
 - (void)updateJailbreakFromTIPA:(NSString *)tipaPath;
@@ -75,6 +76,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (NSError *)prepareBootstrap;
 - (NSError *)finalizeBootstrap;
+- (NSError *)prepareJailbreakRemoval;
 - (NSError *)deleteBootstrap;
 - (NSError *)reinstallPackageManagers;
 - (NSError *)updateBootLogo;

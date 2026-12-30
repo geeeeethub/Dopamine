@@ -8,10 +8,11 @@ Dopamine.ipa: build/Build/Products/Debug-iphoneos/Dopamine.app
 	ldid -SDopamine/Dopamine.entitlements build/Build/Products/Debug-iphoneos/Dopamine.app/Dopamine
 	ldid -s build/Build/Products/Debug-iphoneos/Dopamine.app
 	# ldid -s re-signs every Mach-O resource by content, changing the exact
-	# size/SHA256 that DOBootstrapper's Sileo repair checks. Restore the
-	# pristine replacement binaries after signing so they still validate.
+	# size/SHA256 that DOBootstrapper checks. Copy the pristine Sileo helpers
+	# and keyring into the signed bundle so they still validate.
 	cp -f Dopamine/Resources/sileo-persona-fixed.bin build/Build/Products/Debug-iphoneos/Dopamine.app/sileo-persona-fixed.bin
 	cp -f Dopamine/Resources/giveMeRoot-sileo-fixed.bin build/Build/Products/Debug-iphoneos/Dopamine.app/giveMeRoot-sileo-fixed.bin
+	cp -f Dopamine/Resources/dhinakg-keyring.deb build/Build/Products/Debug-iphoneos/Dopamine.app/dhinakg-keyring.deb
 	rm -rf Payload Dopamine.ipa
 	mkdir Payload
 	cp -r build/Build/Products/Debug-iphoneos/Dopamine.app Payload/Dopamine.app

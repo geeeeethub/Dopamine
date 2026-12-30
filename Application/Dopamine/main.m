@@ -16,7 +16,11 @@ int main(int argc, char * argv[]) {
     if (argc >= 3) {
         if (!strcmp(argv[1], "trollstore")) {
             if (!strcmp(argv[2], "delete-bootstrap")) {
-                [[DOEnvironmentManager sharedManager] deleteBootstrap];
+                NSError *removeError = [[DOEnvironmentManager sharedManager] deleteBootstrap];
+                if (removeError) {
+                    fprintf(stderr, "delete-bootstrap failed: %s\n", removeError.localizedDescription.UTF8String);
+                    return 1;
+                }
             }
             else if (!strcmp(argv[2], "hide-jailbreak")) {
                 [[DOEnvironmentManager sharedManager] setJailbreakHidden:YES];

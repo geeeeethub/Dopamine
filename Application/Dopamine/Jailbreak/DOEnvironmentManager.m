@@ -252,7 +252,7 @@ extern char **environ;
             return @"iOS 15.0 - 18.7.1, 26.0 - 26.0.1 (A12, PPL)";
         }
         else if (cpuFamily == CPUFAMILY_ARM_LIGHTNING_THUNDER) {
-            return @"iOS 15.0 - 18.7.1, 26.0 - 26.0.1, 27.0 - 27.2.1 (A13, PPL)";
+            return @"iOS 27.0 - 27.2.1 (iPad 9th Generation)";
         }
         else if (![self isSPTM]) {
             return @"iOS 15.0 - 17.3.1 (PPL)";
@@ -493,6 +493,19 @@ extern char **environ;
 {
     [self runAsRoot:^{
         [self runUnsandboxed:^{
+            reboot3(0x8000000000000000, 0);
+        }];
+    }];
+}
+
+- (void)rebootDevice
+{
+    [self runAsRoot:^{
+        [self runUnsandboxed:^{
+            // Prefer the bootstrap reboot binary; it performs a full system
+            // reboot (not a userspace reboot), clearing launchd hooks and the
+            // dynamic trustcache. Fall back to the direct syscall if needed.
+            exec_cmd_trusted(JBROOT_PATH("/sbin/reboot"), NULL);
             reboot3(0x8000000000000000, 0);
         }];
     }];
@@ -778,8 +791,31 @@ extern char **environ;
     return [self isArm64e];
 }
 
+- (BOOL)isSupportedDeviceAndVersion
+{
+    struct utsname u;
+    if (uname(&u) != 0) return NO;
+    NSString *machine = [NSString stringWithUTF8String:u.machine] ?: @"";
+    // iPad 9th generation is iPad12,1 (Wi-Fi) / iPad12,2 (Wi-Fi + Cellular).
+    if (![machine isEqualToString:@"iPad12,1"] && ![machine isEqualToString:@"iPad12,2"]) {
+        return NO;
+    }
+    NSString *version = [self systemVersion] ?: @"";
+    NSArray<NSString *> *parts = [version componentsSeparatedByString:@"."];
+    if (parts.count == 0) return NO;
+    NSInteger major = [parts[0] integerValue];
+    NSInteger minor = parts.count > 1 ? [parts[1] integerValue] : 0;
+    NSInteger patch = parts.count > 2 ? [parts[2] integerValue] : 0;
+    if (major != 27) return NO;
+    if (minor < 0 || minor > 2) return NO;
+    if (minor == 2 && patch > 1) return NO;
+    return YES;
+}
+
 - (BOOL)isSupported
 {
+    if (![self isSupportedDeviceAndVersion]) return NO;
+
     //cpu_subtype_t cpuFamily = 0;
     //size_t cpuFamilySize = sizeof(cpuFamily);
     //sysctlbyname("hw.cpufamily", &cpuFamily, &cpuFamilySize, NULL, 0);
@@ -838,12 +874,25 @@ extern char **environ;
     return [_bootstrapper finalizeBootstrap];
 }
 
+- (NSError *)prepareJailbreakRemoval
+{
+    __block NSError *error = nil;
+    [self runAsRoot:^{
+        [self runUnsandboxed:^{
+            error = [self->_bootstrapper prepareJailbreakRemoval];
+        }];
+    }];
+    return error;
+}
+
 - (NSError *)deleteBootstrap
 {
     if (![self isJailbroken] && getuid() != 0) {
         int r = [self runTrollStoreAction:@"delete-bootstrap"];
         if (r != 0) {
-            // TODO: maybe handle error
+            return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedFinalising
+                                   userInfo:@{NSLocalizedDescriptionKey:
+                                       [NSString stringWithFormat:@"Bootstrap removal helper failed (status %d). Check jailbreak-removal.log in Dopamine Documents.", r]}];
         }
         return nil;
     }
@@ -867,7 +916,7 @@ extern char **environ;
     __block NSError *error;
     [self runAsRoot:^{
         [self runUnsandboxed:^{
-            error = [self->_bootstrapper installPackageManagers];
+            error = [self->_bootstrapper reinstallPackageManagers];
         }];
     }];
     return error;

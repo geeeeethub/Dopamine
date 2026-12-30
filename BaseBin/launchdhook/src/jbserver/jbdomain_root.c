@@ -8,7 +8,17 @@
 
 static bool root_domain_allowed(audit_token_t clientToken)
 {
-	return (audit_token_to_euid(clientToken) == 0);
+	if (audit_token_to_euid(clientToken) == 0) return true;
+
+	// The audit token is a snapshot taken when the process got its credential
+	// from the kernel. A process running on a credential lent by this server
+	// (see proc_ucred_borrow) is root in the kernel but its token still says
+	// otherwise, so ask the kernel which uid the process has right now.
+	uint64_t proc = proc_find(audit_token_to_pid(clientToken));
+	if (!proc) return false;
+	uint64_t ucred = proc_ucred(proc);
+	if (!ucred) return false;
+	return kread32(ucred + koffsetof(ucred, uid)) == 0;
 }
 
 static int root_get_physrw(audit_token_t *clientToken, bool singlePTE, uint64_t *singlePTEAsidPtr)
@@ -26,6 +36,11 @@ static int root_get_sysinfo(xpc_object_t *sysInfoOut)
 	return boomerang_get_sysinfo(sysInfoOut);
 }
 
+// Value handed out as the "previous label" when a request was served by
+// lending a credential (or needed no change) instead of editing a label slot.
+#define MAC_LABEL_TOKEN_LENT 0x4c454e544c41424cULL
+#define MAC_LABEL_TOKEN_NOOP 0x4e4f4f504c41424cULL
+
 static int root_steal_ucred(audit_token_t *clientToken, uint64_t ucred, uint64_t *orgUcred)
 {
 	uint64_t kernproc = proc_find(0);
@@ -37,6 +52,19 @@ static int root_steal_ucred(audit_token_t *clientToken, uint64_t ucred, uint64_t
 
 	pid_t pid = audit_token_to_pid(*clientToken);
 	uint64_t proc = proc_find(pid);
+	if (!proc) return -1;
+
+	if (ucred_content_is_hashed()) {
+		// Counted pointer swap, see proc_ucred_borrow. The caller hands back
+		// the value it got in orgUcred to undo the swap.
+		uint64_t current = proc_ucred(proc);
+		if (proc_ucred_is_borrowed(pid, proc) && ucred != kern_ucred) {
+			*orgUcred = current;
+			return proc_ucred_return(pid, proc) == 0 ? 0 : -1;
+		}
+		if (ucred != kern_ucred) return -1; // only the kernel credential is lent
+		return proc_ucred_borrow(pid, proc, kern_ucred, orgUcred);
+	}
 
 	*orgUcred = proc_ucred(proc);
 	proc_ucred_update(proc, ucred);
@@ -68,6 +96,26 @@ static int root_set_mac_label(audit_token_t *clientToken, uint64_t slot, uint64_
 	if (!ucred) return -1;
 
 	uint64_t label = kread_ptr(ucred + koffsetof(ucred, label));
+
+	if (ucred_content_is_hashed()) {
+		// Label slots are part of the credential hash, so they are never
+		// written. The one thing callers use this for is dropping the sandbox
+		// (slot 1 = -1) and putting it back, which a lent launchd credential
+		// does without touching any label.
+		if (newLabel == MAC_LABEL_TOKEN_NOOP) return 0;
+		if (newLabel == MAC_LABEL_TOKEN_LENT) return proc_ucred_return(pid, proc) == 0 ? 0 : -1;
+		if (slot != 1 || newLabel != (uint64_t)-1) return -1;
+		if (proc_ucred_is_borrowed(pid, proc)) {
+			// Already on a lent credential, which has no sandbox
+			*orgLabel = MAC_LABEL_TOKEN_NOOP;
+			return 0;
+		}
+		// launchd's credential, not the kernel's (see dopamine_get_root)
+		uint64_t launchdUcred = proc_ucred(proc_self());
+		if (proc_ucred_borrow(pid, proc, launchdUcred, NULL) != 0) return -1;
+		*orgLabel = MAC_LABEL_TOKEN_LENT;
+		return 0;
+	}
 
 	*orgLabel = mac_label_get(label, slot);
 	mac_label_set(label, slot, newLabel);

@@ -29,6 +29,10 @@ NSString* getProcessName()
 		extern void springboardInit(void);
 		springboardInit();
 	}
+	else if ([processName isEqualToString:@"uicache"]) {
+		extern void uicacheInit(void);
+		uicacheInit();
+	}
 	else if ([processName isEqualToString:@"lsd"]) {
 		extern void lsdInit(void);
 		lsdInit();

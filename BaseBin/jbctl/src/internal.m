@@ -178,6 +178,15 @@ int jbctl_handle_internal(const char *command, int argc, char* argv[])
 			free(panicMessage);
 		}
 		exec_cmd(JBROOT_PATH("/usr/bin/uicache"), "-a", NULL);
+		// On iOS 27 `uicache -a` does not register rootless apps. Register
+		// every app in the bootstrap explicitly after every userspace reboot.
+		NSString *appsDir = [NSString stringWithFormat:@"%s/Applications", JBROOT_PATH("")];
+		NSArray<NSString *> *apps = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:appsDir error:nil];
+		for (NSString *appName in [apps sortedArrayUsingSelector:@selector(compare:)]) {
+			if (![appName hasSuffix:@".app"]) continue;
+			NSString *appPath = [appsDir stringByAppendingPathComponent:appName];
+			exec_cmd(JBROOT_PATH("/usr/bin/uicache"), "-p", appPath.fileSystemRepresentation, NULL);
+		}
 	}
 	else if (!strcmp(command, "install_pkg")) {
 		if (argc > 1) {

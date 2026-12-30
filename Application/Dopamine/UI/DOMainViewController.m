@@ -13,8 +13,14 @@
 #import "DOActionMenuButton.h"
 #import "DOUpdateViewController.h"
 #import "DOLogCrashViewController.h"
+#import "DOPreferenceManager.h"
+#import "DOSceneDelegate.h"
+#import <libjailbreak/info.h>
 #import <pthread.h>
 #import <sys/sysctl.h>
+#import <spawn.h>
+#import <sys/wait.h>
+extern char **environ;
 #import <libjailbreak/libjailbreak.h>
 
 @interface DOMainViewController ()
@@ -25,6 +31,8 @@
 @property(nonatomic) BOOL hideStatusBar;
 @property(nonatomic) BOOL hideHomeIndicator;
 
+- (void)completePendingJailbreakRemoval;
+
 @end
 
 @implementation DOMainViewController
@@ -32,6 +40,143 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     [self setupStack];
+    NSArray<NSString *> *labArguments = NSProcessInfo.processInfo.arguments;
+    NSUInteger labExecIndex = [labArguments indexOfObject:@"--lab-root-exec"];
+    if (labExecIndex != NSNotFound && labExecIndex + 1 < labArguments.count) {
+        // Lab only: with the jailbreak live, run one shell command as root
+        // outside the sandbox and report its exit status on the console.
+        // Root and the sandbox exemption come from the jailbreak server, which
+        // lends this process launchd's credential for the duration.
+        NSString *command = labArguments[labExecIndex + 1];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            DOEnvironmentManager *environment = [DOEnvironmentManager sharedManager];
+            if (![environment isJailbroken]) {
+                printf("LAB_ROOT_EXEC not jailbroken\n");
+                fflush(stdout);
+                exit(3);
+            }
+            __block int spawnResult = -1;
+            __block int status = -1;
+            __block uid_t uidInside = (uid_t)-1;
+            [environment runAsRoot:^{
+                [environment runUnsandboxed:^{
+                    uidInside = geteuid();
+                    const char *shell = JBROOT_PATH("/bin/sh");
+                    char *const argv[] = { (char *)shell, "-c", (char *)command.UTF8String, NULL };
+                    setenv("PATH", "/var/jb/usr/local/sbin:/var/jb/usr/local/bin:/var/jb/usr/sbin:/var/jb/usr/bin:/var/jb/sbin:/var/jb/bin:/usr/sbin:/usr/bin:/sbin:/bin", 1);
+                    setenv("HOME", "/var/root", 1);
+                    setenv("TERM", "dumb", 1);
+                    setenv("DEBIAN_FRONTEND", "noninteractive", 1);
+                    pid_t pid = 0;
+                    spawnResult = posix_spawn(&pid, shell, NULL, NULL, argv, environ);
+                    if (spawnResult == 0) waitpid(pid, &status, 0);
+                }];
+            }];
+            usleep(300000);
+            printf("LAB_ROOT_EXEC uid=%d spawn=%d status=%#x uid_after=%d\n", uidInside, spawnResult, status, geteuid());
+            fflush(stdout);
+            usleep(300000);
+            exit(spawnResult == 0 && status == 0 ? 0 : 4);
+        });
+        return;
+    }
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"--lab-auto-jailbreak"]) {
+        BOOL canStart = self.jailbreakBtn.enabled;
+        self.jailbreakBtn.enabled = NO;
+        // This path skips expandButton:, so the inner button stays live while
+        // the jailbreak thread holds canStartJailbreak. A tap then runs
+        // expandButton: on the main thread, which blocks on that mutex until
+        // FrontBoard kills the app (r6: 0x8BADF00D in the middle of a Terminus
+        // relay restore). Block touches, and keep the screen awake because
+        // a locked screen suspends the app in the middle of the exploit.
+        self.jailbreakBtn.userInteractionEnabled = NO;
+        UIApplication.sharedApplication.idleTimerDisabled = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
+                       dispatch_get_main_queue(), ^{
+            if (canStart) {
+                NSLog(@"LAB_AUTO_JAILBREAK start");
+                [self startJailbreak];
+            } else {
+                NSLog(@"LAB_AUTO_JAILBREAK unavailable");
+            }
+        });
+    }
+
+    DOEnvironmentManager *environment = [DOEnvironmentManager sharedManager];
+    if ([environment isJailbroken]) {
+        // The first iOS 27 build shipped an older rootlesshooks that cannot
+        // register Sileo with the icon cache. If the installed BaseBin still
+        // lacks the iOS 27 uicache redirect, stage this app's newer BaseBin
+        // and reboot userspace once.
+        NSData *installedHooks = [NSData dataWithContentsOfFile:JBROOT_PATH(@"/basebin/rootlesshooks.dylib")];
+        NSData *marker = [@"registerContainerizedApplicationWithInfoDictionaries" dataUsingEncoding:NSUTF8StringEncoding];
+        BOOL needsBasebinUpdate = !installedHooks ||
+            [installedHooks rangeOfData:marker options:0 range:NSMakeRange(0, installedHooks.length)].location == NSNotFound;
+        if (needsBasebinUpdate) {
+            NSLog(@"[Dopamine] staging updated BaseBin with iOS 27 uicache fix");
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC),
+                           dispatch_get_main_queue(), ^{
+                NSError *updateError = [[DOEnvironmentManager sharedManager] updateEnvironment];
+                if (updateError) {
+                    NSLog(@"[Dopamine] BaseBin update failed: %@", updateError);
+                }
+            });
+        }
+    }
+
+    if ([[DOPreferenceManager sharedManager] boolPreferenceValueForKey:@"pendingJailbreakRemoval" fallback:NO]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            [self completePendingJailbreakRemoval];
+        });
+    }
+}
+
+- (void)completePendingJailbreakRemoval
+{
+    DOEnvironmentManager *envManager = [DOEnvironmentManager sharedManager];
+    if (envManager.isJailbroken) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Finish Removing Jailbreak"
+                                                                       message:@"The device must be rebooted before the remaining jailbreak files can be removed safely. Tap Reboot Now, then open Dopamine once more after reboot."
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Reboot Now" style:UIAlertActionStyleDestructive handler:^(UIAlertAction * _Nonnull action) {
+            dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                [envManager rebootDevice];
+            });
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:DOLocalizedString(@"Button_Cancel") style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+
+    [[DOUIManager sharedInstance] sendLog:@"Finishing jailbreak removal..." debug:NO];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *error = [envManager deleteBootstrap];
+        if (!error) {
+            [[DOPreferenceManager sharedManager] setPreferenceValue:@NO forKey:@"pendingJailbreakRemoval"];
+            if (gSystemInfo.jailbreakInfo.rootPath) {
+                free(gSystemInfo.jailbreakInfo.rootPath);
+                gSystemInfo.jailbreakInfo.rootPath = NULL;
+                [envManager locateJailbreakRoot];
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (error) {
+                UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Remove Jailbreak Failed"
+                                                                               message:error.localizedDescription
+                                                                        preferredStyle:UIAlertControllerStyleAlert];
+                [alert addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
+                [self presentViewController:alert animated:YES completion:nil];
+            } else {
+                UIAlertController *alert = [UIAlertController alertControllerWithTitle:DOLocalizedString(@"Removed_Jailbreak_Alert_Title")
+                                                                               message:@"All jailbreak files and jailbreak apps have been removed. Regular apps, files and personal data were not touched."
+                                                                        preferredStyle:UIAlertControllerStyleAlert];
+                [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+                    [DOSceneDelegate relaunch];
+                }]];
+                [self presentViewController:alert animated:YES completion:nil];
+            }
+        });
+    });
 }
 
 -(void)setupStack
@@ -158,13 +303,7 @@
     ])];
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 0.1 * NSEC_PER_SEC), dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
-        if ([[DOUIManager sharedInstance] environmentUpdateAvailable])
-        {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self setupUpdateAvailable:YES];
-            });
-        }
-        else if ([[DOUIManager sharedInstance] isUpdateAvailable])
+        if ([[DOUIManager sharedInstance] isUpdateAvailable])
         {
             dispatch_async(dispatch_get_main_queue(), ^{
                 [self setupUpdateAvailable:NO];
@@ -198,6 +337,8 @@
 
 - (void)startJailbreak
 {
+    // A locked screen suspends the app in the middle of the exploit.
+    UIApplication.sharedApplication.idleTimerDisabled = YES;
     DOJailbreaker *jailbreaker = [[DOJailbreaker alloc] init];
 
     [[DOUIManager sharedInstance] startLogCapture];
@@ -269,7 +410,12 @@
                 // No errors
                 [[DOUIManager sharedInstance] completeJailbreak];
                 [self fadeToBlack: ^{
-                    [jailbreaker finalize];
+                    // Off the main thread: finalize can run a long lab step, and a
+                    // blocked main thread gets the app killed by the scene watchdog
+                    // while its credential is still elevated.
+                    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                        [jailbreaker finalize];
+                    });
                 }];
             }
         });
@@ -279,10 +425,12 @@
 
 -(void)setupUpdateAvailable:(BOOL)environmentUpdate
 {
+    if (environmentUpdate)
+        return;
     if (self.jailbreakBtn.didExpand)
         return;
 
-    NSString *title = environmentUpdate ? DOLocalizedString(@"Button_Update_Environment") : DOLocalizedString(@"Button_Update_Available");
+    NSString *title = DOLocalizedString(@"Button_Update_Available");
     
     NSString *releaseFrom = [[DOUIManager sharedInstance] getLaunchedReleaseTag];
     NSString *releaseTo = [[DOUIManager sharedInstance] getLatestReleaseTag];

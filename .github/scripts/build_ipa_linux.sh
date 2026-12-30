@@ -69,9 +69,18 @@ PY
 
 SOURCES=(
     "Terminus.m"
-    "laraf2/libkrw.m"
-    "laraf2/offsets_profile.m"
-    "laraf2/laraf2_support.m"
+    "krw/krw.m"
+    "krw/krw_api.m"
+    "krw/hwx_layout.m"
+    "krw/target_profile.m"
+    "krw/transport.m"
+    "krw/libkrw_conformance.m"
+    "kaslr/kaslr_slide.c"
+    "kaslr/leak.c"
+    "third_party/libgrabkernel2/src/appledb.m"
+    "third_party/libgrabkernel2/src/grabkernel.m"
+    "third_party/libgrabkernel2/src/utils.m"
+    "third_party/partial/src/partial.m"
 )
 
 COMMON_FLAGS=(
@@ -82,7 +91,10 @@ COMMON_FLAGS=(
     -O2
     -I"${BASEDIR}/BaseBin/.include"
     -I"${SRC_DIR}"
-    -I"${SRC_DIR}/laraf2"
+    -I"${SRC_DIR}/krw"
+    -I"${SRC_DIR}/kaslr"
+    -I"${SRC_DIR}/third_party/libgrabkernel2/include"
+    -I"${SRC_DIR}/third_party/partial/include"
 )
 
 OBJECTS=()
@@ -112,7 +124,6 @@ clang -arch arm64 \
     -L"${BASEDIR}/BaseBin/.build" \
     -ljailbreak \
     -framework Foundation \
-    -framework CoreFoundation \
     -framework UIKit \
     -framework IOKit \
     -framework IOSurface \
@@ -123,49 +134,8 @@ clang -arch arm64 \
 
 install_name_tool -change "@loader_path/libjailbreak.dylib" "@executable_path/libjailbreak.dylib" "${FRAMEWORK_DIR}/Terminus"
 
-echo "Compiling momentarius.framework (PPL bypass) from source"
-MOMENTARIUS_DIR="${BASEDIR}/Application/Dopamine/Exploits/momentarius"
-MOM_OBJ="${OBJ_DIR}/momentarius"
-MOM_FRAMEWORK_DIR="${OUT_APP}/Frameworks/momentarius.framework"
-mkdir -p "${MOM_OBJ}" "${MOM_FRAMEWORK_DIR}"
-MOM_OBJECTS=()
-for src in momentarius.c utils.c momentarius_a12.c momentarius_a13.c; do
-    obj="${MOM_OBJ}/${src}.o"
-    echo "  CC momentarius/${src}"
-    clang "${COMMON_FLAGS[@]}" -I"${MOMENTARIUS_DIR}" -c "${MOMENTARIUS_DIR}/${src}" -o "${obj}"
-    MOM_OBJECTS+=("${obj}")
-done
-# The official shell ships an older momentarius binary that predates build 24A446.
-# Rebuilding it from source keeps the PPL bypass in sync with libjailbreak.
-clang -arch arm64 \
-    -isysroot "${TERMINUS_SDKROOT}" \
-    -miphoneos-version-min=15.0 \
-    -dynamiclib \
-    -fblocks \
-    -Wl,-install_name,@rpath/momentarius.framework/momentarius \
-    -L"${BASEDIR}/BaseBin/.build" \
-    -ljailbreak \
-    -framework Foundation \
-    -framework CoreFoundation \
-    -framework IOKit \
-    -framework IOSurface \
-    "${MOM_OBJECTS[@]}" \
-    -o "${MOM_FRAMEWORK_DIR}/momentarius"
-install_name_tool -change "@loader_path/libjailbreak.dylib" "@executable_path/libjailbreak.dylib" "${MOM_FRAMEWORK_DIR}/momentarius"
-python3 - "${MOM_FRAMEWORK_DIR}/Info.plist" <<'PY'
-import plistlib, sys
-
-path = sys.argv[1]
-with open(path, "rb") as f:
-    info = plistlib.load(f)
-info["CFBundleExecutable"] = "momentarius"
-with open(path, "wb") as f:
-    plistlib.dump(info, f, fmt=plistlib.FMT_BINARY)
-PY
-
 echo "Assembling Terminus.framework resources and Info.plist"
 cp -f "${SRC_DIR}/resources/"*.hwx "${FRAMEWORK_DIR}/"
-cp -f "${SRC_DIR}/resources/"*.json "${FRAMEWORK_DIR}/"
 cp -f "${SRC_DIR}/Terminus.h" "${FRAMEWORK_DIR}/Headers/"
 cat > "${FRAMEWORK_DIR}/Modules/module.modulemap" <<'EOF'
 framework module Terminus {
@@ -207,6 +177,16 @@ cp -f "${BASEDIR}/BaseBin/.build/libjailbreak.dylib" "${OUT_APP}/libjailbreak.dy
 cp -f "${BASEDIR}/BaseBin/.build/libchoma.dylib" "${OUT_APP}/libchoma.dylib"
 cp -f "${BASEDIR}/BaseBin/.build/libxpf.dylib" "${OUT_APP}/libxpf.dylib"
 
+# Use the app executable and momentarius framework rebuilt from the fork's
+# iOS 27 sources (the prebuilt shell predates the credential borrowing and
+# exact 24A446 momentarius paths).
+if [ -f /tmp/Dopamine.new ]; then
+    cp -f /tmp/Dopamine.new "${OUT_APP}/Dopamine"
+fi
+if [ -f /tmp/build_mom/momentarius ] && [ -d "${OUT_APP}/Frameworks/momentarius.framework" ]; then
+    cp -f /tmp/build_mom/momentarius "${OUT_APP}/Frameworks/momentarius.framework/momentarius"
+fi
+
 for deb in \
     "${BASEDIR}/Packages/additional/launchctl_1_1.2.0_iphoneos-arm64.deb" \
     "${BASEDIR}/Packages/libkrw-provider/libkrw-dopamine.deb" \
@@ -220,6 +200,17 @@ for deb in \
 done
 
 cp -f "${BASEDIR}/Application/Dopamine/Resources/LICENSE_Terminus.md" "${OUT_APP}/LICENSE_Terminus.md"
+
+# Refresh UI resources modified in source (the prebuilt app shell contains older copies).
+for lproj_dir in "${BASEDIR}"/Application/Dopamine/*.lproj; do
+    [ -d "${lproj_dir}" ] || continue
+    [ -f "${lproj_dir}/Localizable.strings" ] || continue
+    lproj_name="$(basename "${lproj_dir}")"
+    mkdir -p "${OUT_APP}/${lproj_name}"
+    cp -f "${lproj_dir}/Localizable.strings" "${OUT_APP}/${lproj_name}/Localizable.strings"
+done
+cp -f "${BASEDIR}/Application/Dopamine/UI/Settings/Credits.plist" "${OUT_APP}/Credits.plist"
+cp -f "${BASEDIR}/Application/Dopamine/UI/Themes/Themes.plist" "${OUT_APP}/Themes.plist"
 
 python3 - "${OUT_APP}/Info.plist" <<'PY'
 import plistlib
@@ -237,19 +228,19 @@ PY
 
 echo "Signing app and embedded framework"
 ldid -S"${BASEDIR}/Application/Dopamine/Dopamine.entitlements" "${OUT_APP}/Dopamine"
+ldid -S "${OUT_APP}/Frameworks/momentarius.framework/momentarius"
 ldid -S "${FRAMEWORK_DIR}/Terminus"
-ldid -S "${MOM_FRAMEWORK_DIR}/momentarius"
 ldid -S "${OUT_APP}/libjailbreak.dylib"
 ldid -S "${OUT_APP}/libchoma.dylib"
 ldid -S "${OUT_APP}/libxpf.dylib"
 ldid -S"${BASEDIR}/Application/Dopamine/Dopamine.entitlements" "${OUT_APP}"
 
-# ldid re-signs every Mach-O in the bundle, which changes the exact size and
-# SHA256 that the app's Sileo 2.5.1 repair checks in DOBootstrapper. Put the
-# pristine replacement binaries back after signing so they still validate.
-for fixed in sileo-persona-fixed.bin giveMeRoot-sileo-fixed.bin; do
-    if [ -f "${BASEDIR}/Application/Dopamine/Resources/${fixed}" ]; then
-        cp -f "${BASEDIR}/Application/Dopamine/Resources/${fixed}" "${OUT_APP}/${fixed}"
+# ldid recursively re-signs Mach-O files when given the app bundle path, which
+# corrupts the exact hashes DOBootstrapper validates for these helper binaries.
+# Copy them in after signing so the bundled bytes stay identical to source.
+for res in giveMeRoot-sileo-fixed.bin sileo-persona-fixed.bin dhinakg-keyring.deb; do
+    if [ -f "${BASEDIR}/Application/Dopamine/Resources/${res}" ]; then
+        cp -f "${BASEDIR}/Application/Dopamine/Resources/${res}" "${OUT_APP}/${res}"
     fi
 done
 
