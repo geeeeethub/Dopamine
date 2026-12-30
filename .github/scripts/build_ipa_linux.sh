@@ -11,7 +11,7 @@ OBJ_DIR="${BUILD_DIR}/terminus_obj"
 OUT_APP="${BUILD_DIR}/Build/Products/Debug-iphoneos/Dopamine.app"
 
 if [ ! -d "${PREBUILT_APP}" ]; then
-    echo "Official app shell not found at ${PREBUILT_APP}" >&2
+    echo "Base app shell not found at ${PREBUILT_APP}" >&2
     exit 1
 fi
 

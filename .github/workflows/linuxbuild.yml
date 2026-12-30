@@ -293,7 +293,7 @@ jobs:
           set -ex
           GH="https://github.com"
           mkdir -p /tmp/dopamine-prebuilt
-          curl -fL "$GH/opa334/Dopamine/releases/latest/download/Dopamine.ipa" -o /tmp/dopamine-prebuilt/Dopamine.ipa
+          curl -fL "$GH/Ed-dyn/Dopamine-iPad9-27/releases/download/Release/Dopamine-freebuff-4.0.0.ipa" -o /tmp/dopamine-prebuilt/Dopamine.ipa
           unzip -q /tmp/dopamine-prebuilt/Dopamine.ipa -d /tmp/dopamine-prebuilt/extracted
           tar -xf /tmp/dopamine-prebuilt/extracted/Payload/Dopamine.app/basebin.tar -C /tmp/dopamine-prebuilt/
           mkdir -p BaseBin/MachOMerger/.build/debug
