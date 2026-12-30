@@ -134,6 +134,58 @@ clang -arch arm64 \
 
 install_name_tool -change "@loader_path/libjailbreak.dylib" "@executable_path/libjailbreak.dylib" "${FRAMEWORK_DIR}/Terminus"
 
+echo "Compiling momentarius.framework (PPL/SPTM bypass) from source"
+MOMENTARIUS_DIR="${BASEDIR}/Application/Dopamine/Exploits/momentarius"
+MOM_OBJ="${OBJ_DIR}/momentarius"
+MOM_FRAMEWORK_DIR="${OUT_APP}/Frameworks/momentarius.framework"
+mkdir -p "${MOM_OBJ}" "${MOM_FRAMEWORK_DIR}"
+MOM_OBJECTS=()
+for src in momentarius.c utils.c momentarius_a12.c momentarius_a13.c; do
+    obj="${MOM_OBJ}/${src}.o"
+    echo "  CC momentarius/${src}"
+    clang "${COMMON_FLAGS[@]}" -I"${MOMENTARIUS_DIR}" -c "${MOMENTARIUS_DIR}/${src}" -o "${obj}"
+    MOM_OBJECTS+=("${obj}")
+done
+# The prebuilt app shell ships an older momentarius binary that predates the
+# iOS 27 SPTM/PPT bypass fixes. Rebuild it from source so the device runs the
+# same momentarius code as the rest of this tree.
+clang -arch arm64 \
+    -isysroot "${TERMINUS_SDKROOT}" \
+    -miphoneos-version-min=15.0 \
+    -dynamiclib \
+    -fblocks \
+    -Wl,-install_name,@rpath/momentarius.framework/momentarius \
+    -L"${BASEDIR}/BaseBin/.build" \
+    -ljailbreak \
+    -framework Foundation \
+    -framework CoreFoundation \
+    -framework IOKit \
+    -framework IOSurface \
+    "${MOM_OBJECTS[@]}" \
+    -o "${MOM_FRAMEWORK_DIR}/momentarius"
+install_name_tool -change "@loader_path/libjailbreak.dylib" "@executable_path/libjailbreak.dylib" "${MOM_FRAMEWORK_DIR}/momentarius"
+test -s "${MOM_FRAMEWORK_DIR}/momentarius"
+
+# Keep the Info.plist support list (DPExploit*) in sync with the source plist.
+python3 - "${MOMENTARIUS_DIR}/Info.plist" "${MOM_FRAMEWORK_DIR}/Info.plist" <<'PY'
+import plistlib, sys
+
+with open(sys.argv[1], "rb") as f:
+    src = plistlib.load(f)
+with open(sys.argv[2], "rb") as f:
+    info = plistlib.load(f)
+for key in ("DPExploitType", "DPExploitFlavors", "DPExploitRequirements"):
+    if key in src:
+        info[key] = src[key]
+    else:
+        info.pop(key, None)
+info["CFBundleExecutable"] = "momentarius"
+info["CFBundleIdentifier"] = "com.opa334.momentarius"
+info["CFBundleDisplayName"] = "momentarius"
+with open(sys.argv[2], "wb") as f:
+    plistlib.dump(info, f, fmt=plistlib.FMT_BINARY)
+PY
+
 echo "Assembling Terminus.framework resources and Info.plist"
 cp -f "${SRC_DIR}/resources/"*.hwx "${FRAMEWORK_DIR}/"
 cp -f "${SRC_DIR}/Terminus.h" "${FRAMEWORK_DIR}/Headers/"
@@ -182,9 +234,6 @@ cp -f "${BASEDIR}/BaseBin/.build/libxpf.dylib" "${OUT_APP}/libxpf.dylib"
 # exact 24A446 momentarius paths).
 if [ -f /tmp/Dopamine.new ]; then
     cp -f /tmp/Dopamine.new "${OUT_APP}/Dopamine"
-fi
-if [ -f /tmp/build_mom/momentarius ] && [ -d "${OUT_APP}/Frameworks/momentarius.framework" ]; then
-    cp -f /tmp/build_mom/momentarius "${OUT_APP}/Frameworks/momentarius.framework/momentarius"
 fi
 
 for deb in \
