@@ -244,6 +244,15 @@ ldid -S "${OUT_APP}/libchoma.dylib"
 ldid -S "${OUT_APP}/libxpf.dylib"
 ldid -S"${BASEDIR}/Application/Dopamine/Dopamine.entitlements" "${OUT_APP}"
 
+# ldid re-signs every Mach-O in the bundle, which changes the exact size and
+# SHA256 that the app's Sileo 2.5.1 repair checks in DOBootstrapper. Put the
+# pristine replacement binaries back after signing so they still validate.
+for fixed in sileo-persona-fixed.bin giveMeRoot-sileo-fixed.bin; do
+    if [ -f "${BASEDIR}/Application/Dopamine/Resources/${fixed}" ]; then
+        cp -f "${BASEDIR}/Application/Dopamine/Resources/${fixed}" "${OUT_APP}/${fixed}"
+    fi
+done
+
 echo "Packaging IPA"
 cd "${BASEDIR}/Application"
 rm -rf Payload Dopamine.ipa Dopamine.tipa
