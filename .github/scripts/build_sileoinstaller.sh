@@ -84,6 +84,47 @@ if [ -f "${PREBUILT_APP}/libxpf.dylib" ]; then
     cp "${PREBUILT_APP}/libxpf.dylib" "${APP}/libxpf.dylib"
 fi
 
+# Bootstrap tools and libraries that dpkg, uicache and killall need to start.
+# They stay inside the app bundle and are only copied to the bootstrap when a
+# file is missing or empty there.
+echo "Extracting bootstrap tools and libraries"
+BOOTSTRAP_TAR="${PREBUILT_APP}/bootstrap_1900.tar.zst"
+if [ ! -f "${BOOTSTRAP_TAR}" ]; then
+    BOOTSTRAP_TAR="${PREBUILT_APP}/bootstrap_1800.tar.zst"
+fi
+if [ ! -f "${BOOTSTRAP_TAR}" ]; then
+    echo "Missing bootstrap archive in ${PREBUILT_APP}" >&2
+    exit 1
+fi
+BSTAGE="${BUILD_DIR}/bootstrap-stage"
+mkdir -p "${BSTAGE}"
+BOOTSTRAP_FILES=(
+    "usr/bin/dpkg"
+    "usr/bin/uicache"
+    "usr/bin/killall"
+    "usr/lib/libintl.8.dylib"
+    "usr/lib/libiosexec.1.dylib"
+    "usr/lib/liblzma.5.dylib"
+    "usr/lib/libmd.0.dylib"
+    "usr/lib/libz-ng.2.1.6.dylib"
+    "usr/lib/libzstd.1.5.5.dylib"
+)
+tar_paths=()
+for rel in "${BOOTSTRAP_FILES[@]}"; do
+    tar_paths+=("./var/jb/${rel}")
+done
+if command -v zstd >/dev/null 2>&1; then
+    zstd -dc "${BOOTSTRAP_TAR}" | tar -xf - -C "${BSTAGE}" "${tar_paths[@]}"
+else
+    tar --zstd -xf "${BOOTSTRAP_TAR}" -C "${BSTAGE}" "${tar_paths[@]}"
+fi
+for rel in "${BOOTSTRAP_FILES[@]}"; do
+    mkdir -p "${APP}/BootstrapFiles/$(dirname "${rel}")"
+    cp "${BSTAGE}/var/jb/${rel}" "${APP}/BootstrapFiles/${rel}"
+    chmod 0755 "${APP}/BootstrapFiles/${rel}"
+done
+echo "  bootstrap tools and libraries added"
+
 # Patched Sileo helper and keyring from the repo resources.
 cp "${RES_DIR}/giveMeRoot-sileo-fixed.bin" "${APP}/giveMeRoot-sileo-fixed.bin"
 cp "${RES_DIR}/dhinakg-keyring.deb" "${APP}/dhinakg-keyring.deb"

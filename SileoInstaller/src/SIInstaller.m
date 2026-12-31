@@ -1,6 +1,7 @@
 #import "SIInstaller.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdbool.h>
@@ -140,6 +141,97 @@ static BOOL si_copy_file(NSString *src, NSString *dst)
 	return [fm copyItemAtPath:src toPath:dst error:nil];
 }
 
+// Make /var/jb point to the bootstrap root of the running jailbreak. The
+// binaries in the bootstrap use @rpath = /var/jb/usr/lib, so dpkg, uicache and
+// killall cannot start when /var/jb is missing or points to an old root.
+static BOOL si_ensure_var_jb_symlink(NSString *root, SILogBlock log)
+{
+	const char *linkPath = "/var/jb";
+	struct stat st;
+	if (lstat(linkPath, &st) == 0) {
+		if (S_ISLNK(st.st_mode)) {
+			char target[PATH_MAX];
+			ssize_t len = readlink(linkPath, target, sizeof(target) - 1);
+			if (len > 0) {
+				target[len] = '\0';
+				if ([root isEqualToString:[NSString stringWithUTF8String:target]]) {
+					log(@"/var/jb symlink is correct");
+					return YES;
+				}
+				log([NSString stringWithFormat:@"/var/jb points to %s, updating it", target]);
+			}
+			if (unlink(linkPath) != 0) {
+				log([NSString stringWithFormat:@"Could not remove /var/jb symlink: %s", strerror(errno)]);
+				return NO;
+			}
+		} else {
+			log(@"/var/jb exists but is not a symlink; refusing to remove it");
+			return NO;
+		}
+	} else if (errno != ENOENT) {
+		log([NSString stringWithFormat:@"lstat /var/jb failed: %s", strerror(errno)]);
+		return NO;
+	}
+
+	if (symlink(root.fileSystemRepresentation, linkPath) != 0) {
+		log([NSString stringWithFormat:@"Could not create /var/jb symlink: %s", strerror(errno)]);
+		return NO;
+	}
+	log([NSString stringWithFormat:@"/var/jb -> %@", root]);
+	return YES;
+}
+
+// Restore bootstrap files that dpkg, uicache and killall need to start.
+// They are copied unchanged from the Ed-dyn bootstrap at build time and are
+// only used when a file is missing or empty.
+static void si_repair_bootstrap_files(NSString *root, NSString *bundlePath, SILogBlock log)
+{
+	NSString *srcRoot = [bundlePath stringByAppendingPathComponent:@"BootstrapFiles"];
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSArray<NSString *> *relFiles = @[
+		@"usr/bin/dpkg", @"usr/bin/uicache", @"usr/bin/killall",
+		@"usr/lib/libintl.8.dylib", @"usr/lib/libiosexec.1.dylib",
+		@"usr/lib/liblzma.5.dylib", @"usr/lib/libmd.0.dylib",
+		@"usr/lib/libz-ng.2.1.6.dylib", @"usr/lib/libzstd.1.5.5.dylib"
+	];
+	for (NSString *rel in relFiles) {
+		NSString *src = [srcRoot stringByAppendingPathComponent:rel];
+		NSString *dst = [root stringByAppendingPathComponent:rel];
+		struct stat sst, dstst;
+		if (stat(src.fileSystemRepresentation, &sst) != 0) continue;
+		if (lstat(dst.fileSystemRepresentation, &dstst) == 0 && S_ISREG(dstst.st_mode) && dstst.st_size > 0) continue;
+		[fm createDirectoryAtPath:[dst stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:nil];
+		if (lstat(dst.fileSystemRepresentation, &dstst) == 0 && !S_ISREG(dstst.st_mode)) continue;
+		[fm removeItemAtPath:dst error:nil];
+		NSError *err = nil;
+		if (![fm copyItemAtPath:src toPath:dst error:&err]) {
+			log([NSString stringWithFormat:@"Could not restore %@: %@", rel, err.localizedDescription ?: @"unknown error"]);
+			continue;
+		}
+		chown(dst.fileSystemRepresentation, 0, 0);
+		chmod(dst.fileSystemRepresentation, 0755);
+		jbclient_trust_file_by_path(dst.fileSystemRepresentation);
+		log([NSString stringWithFormat:@"Restored missing bootstrap file: %@", rel]);
+	}
+
+	NSArray<NSArray<NSString *> *> *links = @[
+		@[@"usr/lib/libz-ng.2.dylib", @"libz-ng.2.1.6.dylib"],
+		@[@"usr/lib/libzstd.1.dylib", @"libzstd.1.5.5.dylib"],
+	];
+	for (NSArray<NSString *> *link in links) {
+		NSString *rel = link[0];
+		NSString *dst = [root stringByAppendingPathComponent:rel];
+		struct stat dstst;
+		if (lstat(dst.fileSystemRepresentation, &dstst) == 0) continue;
+		[fm createDirectoryAtPath:[dst stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:nil];
+		if (symlink(link[1].fileSystemRepresentation, dst.fileSystemRepresentation) == 0) {
+			log([NSString stringWithFormat:@"Restored bootstrap symlink: %@ -> %@", rel, link[1]]);
+		} else {
+			log([NSString stringWithFormat:@"Could not restore symlink %@: %s", rel, strerror(errno)]);
+		}
+	}
+}
+
 @implementation SIInstaller {
 	dispatch_queue_t _queue;
 	BOOL _installing;
@@ -268,6 +360,19 @@ static BOOL si_copy_file(NSString *src, NSString *dst)
 			dropRoot();
 			finish(NO, @"The app bundle is missing Sileo files. Build and sign the IPA again.");
 			return;
+		}
+
+		BOOL varJbOK = si_ensure_var_jb_symlink(root, log);
+		if (!varJbOK) {
+			log(@"Warning: /var/jb is not correct; bootstrap tools may not start");
+		}
+		si_repair_bootstrap_files(root, bundlePath, log);
+		struct stat zst;
+		BOOL libzOK = stat("/var/jb/usr/lib/libz-ng.2.dylib", &zst) == 0;
+		BOOL dpkgOK = stat("/var/jb/usr/bin/dpkg", &zst) == 0;
+		log([NSString stringWithFormat:@"Bootstrap check: dpkg=%s libz-ng=%s", dpkgOK ? "yes" : "NO", libzOK ? "yes" : "NO"]);
+		if (!libzOK) {
+			[failures addObject:@"Bootstrap is incomplete: /var/jb/usr/lib/libz-ng.2.dylib is missing"];
 		}
 
 		log([NSString stringWithFormat:@"Trust dpkg -> %d", jbclient_trust_file_by_path(dpkg.fileSystemRepresentation)]);
