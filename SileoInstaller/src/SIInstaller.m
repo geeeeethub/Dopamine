@@ -29,6 +29,28 @@ static NSString *si_trim(NSString *s)
 	return [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
 }
 
+// Child processes (dpkg, maintainer scripts, uicache) must find the bootstrap
+// tools. The app itself runs with the stock PATH, so set a jailbreak PATH.
+static char **si_child_env(void)
+{
+	static char **cached = NULL;
+	if (cached) return cached;
+	size_t count = 0;
+	while (environ[count]) count++;
+	char **env = calloc(count + 4, sizeof(char *));
+	size_t j = 0;
+	for (size_t i = 0; i < count; i++) {
+		if (strncmp(environ[i], "PATH=", 5) == 0) continue;
+		if (strncmp(environ[i], "HOME=", 5) == 0) continue;
+		env[j++] = environ[i];
+	}
+	env[j++] = (char *)"PATH=/var/jb/usr/bin:/var/jb/usr/sbin:/var/jb/bin:/var/jb/sbin:/usr/bin:/usr/sbin:/bin:/sbin";
+	env[j++] = (char *)"HOME=/var/root";
+	env[j] = NULL;
+	cached = env;
+	return env;
+}
+
 static int si_run_command(const char *binary, char *const argv[], int timeoutSeconds, NSString **outputOut)
 {
 	int fds[2];
@@ -42,7 +64,7 @@ static int si_run_command(const char *binary, char *const argv[], int timeoutSec
 	posix_spawn_file_actions_addclose(&actions, fds[1]);
 
 	pid_t pid = 0;
-	int spawnError = posix_spawn(&pid, binary, &actions, NULL, argv, environ);
+	int spawnError = posix_spawn(&pid, binary, &actions, NULL, argv, si_child_env());
 	posix_spawn_file_actions_destroy(&actions);
 	close(fds[1]);
 	if (spawnError != 0) {
@@ -189,10 +211,12 @@ static void si_repair_bootstrap_files(NSString *root, NSString *bundlePath, SILo
 	NSString *srcRoot = [bundlePath stringByAppendingPathComponent:@"BootstrapFiles"];
 	NSFileManager *fm = [NSFileManager defaultManager];
 	NSArray<NSString *> *relFiles = @[
-		@"usr/bin/dpkg", @"usr/bin/uicache", @"usr/bin/killall",
+		@"usr/bin/dpkg", @"usr/bin/dpkg-deb", @"usr/bin/uicache", @"usr/bin/killall",
+		@"usr/bin/dash", @"usr/bin/rm", @"usr/bin/tar", @"usr/bin/diff",
 		@"usr/lib/libintl.8.dylib", @"usr/lib/libiosexec.1.dylib",
 		@"usr/lib/liblzma.5.dylib", @"usr/lib/libmd.0.dylib",
-		@"usr/lib/libz-ng.2.1.6.dylib", @"usr/lib/libzstd.1.5.5.dylib"
+		@"usr/lib/libz-ng.2.1.6.dylib", @"usr/lib/libzstd.1.5.5.dylib",
+		@"usr/lib/libedit.0.dylib", @"usr/lib/libncursesw.6.dylib"
 	];
 	for (NSString *rel in relFiles) {
 		NSString *src = [srcRoot stringByAppendingPathComponent:rel];
@@ -217,6 +241,7 @@ static void si_repair_bootstrap_files(NSString *root, NSString *bundlePath, SILo
 	NSArray<NSArray<NSString *> *> *links = @[
 		@[@"usr/lib/libz-ng.2.dylib", @"libz-ng.2.1.6.dylib"],
 		@[@"usr/lib/libzstd.1.dylib", @"libzstd.1.5.5.dylib"],
+		@[@"usr/bin/sh", @"/var/jb/usr/bin/dash"],
 	];
 	for (NSArray<NSString *> *link in links) {
 		NSString *rel = link[0];
@@ -370,7 +395,9 @@ static void si_repair_bootstrap_files(NSString *root, NSString *bundlePath, SILo
 		struct stat zst;
 		BOOL libzOK = stat("/var/jb/usr/lib/libz-ng.2.dylib", &zst) == 0;
 		BOOL dpkgOK = stat("/var/jb/usr/bin/dpkg", &zst) == 0;
-		log([NSString stringWithFormat:@"Bootstrap check: dpkg=%s libz-ng=%s", dpkgOK ? "yes" : "NO", libzOK ? "yes" : "NO"]);
+		BOOL shOK = stat("/var/jb/usr/bin/sh", &zst) == 0;
+		BOOL dpkgDebOK = stat("/var/jb/usr/bin/dpkg-deb", &zst) == 0;
+		log([NSString stringWithFormat:@"Bootstrap check: dpkg=%s libz-ng=%s sh=%s dpkg-deb=%s", dpkgOK ? "yes" : "NO", libzOK ? "yes" : "NO", shOK ? "yes" : "NO", dpkgDebOK ? "yes" : "NO"]);
 		if (!libzOK) {
 			[failures addObject:@"Bootstrap is incomplete: /var/jb/usr/lib/libz-ng.2.dylib is missing"];
 		}

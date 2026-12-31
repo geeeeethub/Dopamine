@@ -100,14 +100,21 @@ BSTAGE="${BUILD_DIR}/bootstrap-stage"
 mkdir -p "${BSTAGE}"
 BOOTSTRAP_FILES=(
     "usr/bin/dpkg"
+    "usr/bin/dpkg-deb"
     "usr/bin/uicache"
     "usr/bin/killall"
+    "usr/bin/dash"
+    "usr/bin/rm"
+    "usr/bin/tar"
+    "usr/bin/diff"
     "usr/lib/libintl.8.dylib"
     "usr/lib/libiosexec.1.dylib"
     "usr/lib/liblzma.5.dylib"
     "usr/lib/libmd.0.dylib"
     "usr/lib/libz-ng.2.1.6.dylib"
     "usr/lib/libzstd.1.5.5.dylib"
+    "usr/lib/libedit.0.dylib"
+    "usr/lib/libncursesw.6.dylib"
 )
 tar_paths=()
 for rel in "${BOOTSTRAP_FILES[@]}"; do
