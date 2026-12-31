@@ -1,0 +1,71 @@
+name: "Sileo Installer: build and upload"
+
+on:
+  push:
+    branches: ['*']
+    paths:
+      - 'SileoInstaller/**'
+      - '.github/workflows/sileoinstaller.yml'
+      - '.github/scripts/build_sileoinstaller.sh'
+      - 'Application/Dopamine/Resources/sileo.deb'
+      - 'Application/Dopamine/Resources/sileo-persona-fixed.bin'
+      - 'Application/Dopamine/Resources/giveMeRoot-sileo-fixed.bin'
+      - 'Application/Dopamine/Resources/dhinakg-keyring.deb'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fetch Ed-dyn release runtime
+        run: |
+          set -ex
+          GH="https://github.com"
+          mkdir -p /tmp/dopamine-prebuilt
+          curl -fL --retry 3 "$GH/Ed-dyn/Dopamine-iPad9-27/releases/download/Release/Dopamine-freebuff-4.0.0.ipa" -o /tmp/dopamine-prebuilt/Dopamine.ipa
+          unzip -q /tmp/dopamine-prebuilt/Dopamine.ipa -d /tmp/dopamine-prebuilt/extracted
+          test -f /tmp/dopamine-prebuilt/extracted/Payload/Dopamine.app/libjailbreak.dylib
+
+      - name: Install Linux iOS toolchain and iPhoneOS 16.5 SDK
+        run: |
+          set -euo pipefail
+          export THEOS="$HOME/theos"
+          mkdir -p "$THEOS/toolchain/linux/iphone" "$THEOS/sdks" /tmp/tc /tmp/sdk
+          curl -fL --retry 3 "https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz" -o /tmp/tc.tar.xz
+          tar -xJf /tmp/tc.tar.xz -C /tmp/tc
+          test -d /tmp/tc/linux/iphone/bin
+          cp -a /tmp/tc/linux/iphone/. "$THEOS/toolchain/linux/iphone/"
+          curl -fL --retry 3 "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz" -o /tmp/sdk.tar.xz
+          tar -xJf /tmp/sdk.tar.xz -C "$THEOS/sdks"
+          test -x "$THEOS/toolchain/linux/iphone/bin/clang"
+          test -x "$THEOS/toolchain/linux/iphone/bin/ldid"
+          test -d "$THEOS/sdks/iPhoneOS16.5.sdk"
+          "$THEOS/toolchain/linux/iphone/bin/clang" --version | head -1
+
+      - name: Build Sileo Installer IPA
+        run: |
+          set -euo pipefail
+          export BASEDIR="$(pwd)"
+          export THEOS="$HOME/theos"
+          export PREBUILT_APP="/tmp/dopamine-prebuilt/extracted/Payload/Dopamine.app"
+          bash .github/scripts/build_sileoinstaller.sh 2>&1 | tee /tmp/build_sileoinstaller.log
+
+      - name: Upload Build Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sileoinstaller-build-logs
+          path: /tmp/build_sileoinstaller.log
+
+      - name: Upload Sileo Installer IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: SileoInstaller
+          path: ${{ github.workspace }}/SileoInstaller/SileoInstaller.ipa
