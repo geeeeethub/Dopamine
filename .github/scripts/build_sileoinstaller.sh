@@ -132,6 +132,17 @@ for rel in "${BOOTSTRAP_FILES[@]}"; do
 done
 echo "  bootstrap tools and libraries added"
 
+# Bundled jailbreak packages from the Ed-dyn app, unchanged. Dopamine installs
+# them during bootstrap, and tools like Sileo need them (for example, the
+# libkrw0-dopamine plugin satisfies the libkrw0-plugin dependency).
+for deb in libkrw-dopamine.deb libroot.deb basebin-link.deb launchctl_1_1.2.0_iphoneos-arm64.deb; do
+    if [ ! -f "${PREBUILT_APP}/${deb}" ]; then
+        echo "Missing bundled package: ${PREBUILT_APP}/${deb}" >&2
+        exit 1
+    fi
+    cp "${PREBUILT_APP}/${deb}" "${APP}/${deb}"
+done
+
 # Patched Sileo helper and keyring from the repo resources.
 cp "${RES_DIR}/giveMeRoot-sileo-fixed.bin" "${APP}/giveMeRoot-sileo-fixed.bin"
 cp "${RES_DIR}/dhinakg-keyring.deb" "${APP}/dhinakg-keyring.deb"

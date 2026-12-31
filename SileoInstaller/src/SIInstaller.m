@@ -409,6 +409,46 @@ static void si_repair_bootstrap_files(NSString *root, NSString *bundlePath, SILo
 		NSString *stageDir = [root stringByAppendingPathComponent:[NSString stringWithFormat:@"tmp/sileo-installer-%d", getpid()]];
 		[fm removeItemAtPath:stageDir error:nil];
 		[fm createDirectoryAtPath:stageDir withIntermediateDirectories:YES attributes:nil error:nil];
+
+		// Install the bundled jailbreak packages that Dopamine installs during
+		// bootstrap, when they are missing. Sileo packages like libkrw0 need
+		// libkrw0-dopamine, which provides the libkrw0-plugin dependency.
+		NSMutableArray<NSArray<NSString *> *> *bundledPackages = [NSMutableArray arrayWithArray:@[
+			@[@"libkrw-dopamine.deb", @"libkrw0-dopamine"],
+			@[@"libroot.deb", @"libroot-dopamine"],
+			@[@"basebin-link.deb", @"dopamine-basebin-link"],
+		]];
+		// Dopamine also installs launchctl on iOS 19 and later.
+		if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 19) {
+			[bundledPackages addObject:@[@"launchctl_1_1.2.0_iphoneos-arm64.deb", @"launchctl"]];
+		}
+		for (NSArray<NSString *> *pkg in bundledPackages) {
+			NSString *debName = pkg[0];
+			NSString *identifier = pkg[1];
+			if (si_installed_version(root, identifier)) {
+				log([NSString stringWithFormat:@"%@ already installed", identifier]);
+				continue;
+			}
+			NSString *debSrc = [bundlePath stringByAppendingPathComponent:debName];
+			NSString *debDst = [stageDir stringByAppendingPathComponent:debName];
+			if (!si_copy_file(debSrc, debDst)) {
+				log([NSString stringWithFormat:@"Missing bundled package: %@", debName]);
+				if ([identifier isEqualToString:@"libkrw0-dopamine"]) {
+					[failures addObject:@"Could not copy libkrw-dopamine.deb"];
+				}
+				continue;
+			}
+			chmod(debDst.fileSystemRepresentation, 0644);
+			NSString *out = nil;
+			char *argv[] = {(char *)dpkg.fileSystemRepresentation, "-i", (char *)debDst.fileSystemRepresentation, NULL};
+			int rc = si_run_command(dpkg.fileSystemRepresentation, argv, 60, &out);
+			log([NSString stringWithFormat:@"dpkg -i %@ -> rc=%d", debName, rc]);
+			if (out.length) log(si_trim(out));
+			if (rc != 0 && [identifier isEqualToString:@"libkrw0-dopamine"]) {
+				[failures addObject:[NSString stringWithFormat:@"libkrw0-dopamine install failed (rc=%d)", rc]];
+			}
+		}
+
 		NSString *sileoDeb = [stageDir stringByAppendingPathComponent:@"sileo.deb"];
 		NSString *keyringDeb = [stageDir stringByAppendingPathComponent:@"dhinakg-keyring.deb"];
 		BOOL staged = si_copy_file(sileoDebSrc, sileoDeb) && si_copy_file(keyringDebSrc, keyringDeb);
