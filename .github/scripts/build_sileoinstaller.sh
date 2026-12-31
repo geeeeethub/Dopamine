@@ -172,7 +172,8 @@ for header, name, data in members:
             raise SystemExit("unsupported data.tar compression: " + name)
         src = tarfile.open(fileobj=io.BytesIO(data), mode="r:" + comp)
         buf = io.BytesIO()
-        dst = tarfile.open(fileobj=buf, mode="w:" + comp)
+        # Use GNU tar format. The dpkg on iOS 27 rejects PAX 'x' headers.
+        dst = tarfile.open(fileobj=buf, mode="w:" + comp, format=tarfile.GNU_FORMAT)
         replaced = False
         for info in src.getmembers():
             f = src.extractfile(info) if info.isfile() else None
