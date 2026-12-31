@@ -13,6 +13,9 @@ on:
       - 'Application/Dopamine/Resources/dhinakg-keyring.deb'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -69,3 +72,12 @@ jobs:
         with:
           name: SileoInstaller
           path: ${{ github.workspace }}/SileoInstaller/SileoInstaller.ipa
+
+      - name: Publish IPA to release (direct download, no zip wrapper)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG=sileoinstaller-latest
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --target "$GITHUB_SHA" --title "Sileo Installer (latest build)" --notes "Direct download of SileoInstaller.ipa. Built from commit $GITHUB_SHA." --prerelease
+          gh release upload "$TAG" SileoInstaller/SileoInstaller.ipa --clobber
